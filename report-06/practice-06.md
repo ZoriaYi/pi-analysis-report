@@ -1,72 +1,71 @@
-# 实践 06｜Pi Agent 已有功能分析与需求设计（个人记录 · 模块 C）
+# 实践 06：Pi Agent 已有功能分析与需求设计（模块 C）
 
-- 组号：第 15 组（小组组织：https://github.com/fishplasma ）
-- 小组仓库：https://github.com/fishplasma/pi-hunnu-2026
-- 需求 Issue：https://github.com/fishplasma/pi-hunnu-2026/issues/1
-- 小组 06 提交：https://github.com/hunnuOpenSourceSoftware2026/assignments/issues/521
-- 小组需求文档：https://github.com/fishplasma/pi-hunnu-2026/blob/main/docs/06-Pi-Agent-feature-proposal.md
-- 基线提交号：`c3cc91632d0a1950fb122605b190233f2aa0006e`（Pi 1.5.2）
-- 本人分工：模块 C「自主执行闭环」——C1 plan 模式、C2 `/goal` 自动续跑、C3 `/status`
+## 1 基本信息
 
-本文是个人视角的项目记录，完整需求分析见上方小组需求文档与需求 Issue。
+| 项目 | 内容 |
+|---|---|
+| 组号 | 第 15 组 |
+| 小组仓库 | https://github.com/fishplasma/pi-hunnu-2026 |
+| 需求 Issue | https://github.com/fishplasma/pi-hunnu-2026/issues/1 |
+| 小组需求文档 | https://github.com/fishplasma/pi-hunnu-2026/blob/main/docs/06-Pi-Agent-feature-proposal.md |
+| 基线提交 | `c3cc91632d0a1950fb122605b190233f2aa0006e`（Pi 1.5.2） |
+| 本人分工 | 模块 C：plan 模式、`/goal` 自动续跑、`/status` |
 
-## 一、任务一：运行原版，记录现状
+## 2 现状分析
 
-启动方式：仓库自带 `pi-test.ps1`（→ `node --import packages/coding-agent/src/experimental/source-resolver.ts packages/coding-agent/src/cli.ts`），模型 Provider 为 deepseek。核对过的源码与文档：`packages/coding-agent/src/core/tools/index.ts`、`docs/extensions.md`、`docs/sessions.md`、`examples/extensions/plan-mode/`。
+运行方式：通过 `pi-test.ps1` 启动源码版 Pi，模型使用 deepseek。分析依据为 `packages/coding-agent/src/core/tools/index.ts`、`docs/extensions.md`、`docs/sessions.md` 及 `examples/extensions/plan-mode/`。
 
-与模块 C 直接相关的基线事实：
+基线事实：
 
-- 内置工具共 8 个：`read`、`bash`、`powershell`、`edit`、`write`、`grep`、`find`、`ls`。
-- 没有内置 plan 模式（README 明说 Pi 刻意不做，留给扩展生态）；官方示例 `examples/extensions/plan-mode/`（`index.ts` 405 行 + `utils.ts` 195 行）需手动 `-e` 加载，且依赖一个并未内置的 `questionnaire` 工具；它只禁用 `edit`/`write`，`bash` 走只读白名单，但没有处理 `powershell`。
-- 没有 goal 自动续跑：模型做一步就停，只能由用户手动敲"继续"。
-- 没有 `/status` 之类的计划/目标聚合视图；`/session` 只显示当前会话的 token 与费用。
+1. 内置工具 8 个：read、bash、powershell、edit、write、grep、find、ls。
+2. 无内置 plan 模式。官方示例 `examples/extensions/plan-mode/` 共 600 行（`index.ts` 405 行，`utils.ts` 195 行），需通过 `-e` 手动加载；依赖未内置的 `questionnaire` 工具；仅禁用 edit 与 write，bash 使用只读白名单，未限制 powershell。
+3. 无目标级自动续跑机制。模型每轮结束即停止，需用户再次输入。
+4. 无计划或目标状态的聚合视图。`/session` 仅统计当前会话的 token 与费用。
 
-| 用户想完成什么 | 原版如何操作，实际结果是什么 | 哪些需求还无法完成，遇到了什么问题 |
+| 用户目标 | 原版操作与实际结果 | 未满足的需求 |
 |---|---|---|
-| 长任务先出计划、人工确认后再执行 | README 明说没有 plan 模式；官方示例要手动 `-e` 加载，且依赖未内置的 `questionnaire`；只禁 `edit`/`write`，未处理 `powershell`；计划不落盘、无审批环节 | 无内置 plan 模式；无法在规划中由模型向用户提问细化边界；计划无法保存与复盘；Windows 上 `powershell` 是只读缺口 |
-| 长任务让 Pi 自己跑完 | 模型每轮做完就停，用户需盯着敲"继续"（或 `Alt+Enter` 排队）；没有"目标""轮次""预算"的概念 | 无自动续跑循环；无完成判定，也没有轮次/费用上限兜底 |
-| 随时看清当前计划到哪步、目标跑到第几轮 | 只能翻聊天记录；`/session` 只给当前会话统计 | 无计划/目标状态视图，也没有常驻提示 |
+| 先获得计划，经确认后执行 | 无内置 plan 模式；官方示例需手动加载，且缺少提问与审批环节 | 计划生成、用户确认、计划持久化 |
+| 长任务自动推进 | 每轮结束停止，需人工反复输入 | 目标定义、完成判定、轮次与费用限制 |
+| 查看当前计划与目标状态 | 仅能查阅对话记录 | 计划进度与目标状态的统一视图 |
 
-## 二、任务二：需求分析（本人负责模块 C）
+## 3 需求定义
 
-小组按数据来源分为 A（模型的信息入口）、B（会话与 Git 数据消费）、C（自主执行闭环）三块，本人负责 C。
+### C1 plan 模式（含 ask_question）
 
-### C1 plan 模式（含 `ask_question`）
+- 使用者与目标：需要在只读条件下分析代码、确认方案后再执行的开发者。
+- 触发方式：`/plan` 切换；规划期间模型可调用 `ask_question`；回复以 `Plan:` 编号列表结束。
+- 可观察结果：计划生成后显示审批选项（批准 / 退回修改 / 暂不处理）；批准后恢复完整工具，按步骤执行并显示 `[DONE:n]` 进度；计划写入 `.pi/plans/YYYY-MM-DD-<主题>.md`。
+- 交付范围：复用官方示例的只读命令白名单与步骤解析；新增 `ask_question` 工具、执行前审批、计划文件与进度同步。
+- 实现方式：扩展实现。`registerTool` 注册工具；`tool_call` 拦截越界命令；`before_agent_start` 通过系统提示词注入只读约束；`agent_end` 提取计划并触发审批。
+- 验收条件：
+  1. 正常：`/plan` 后模型完成只读分析，审批确认后工具恢复，执行进度与计划文件一致。
+  2. 边界：缺少 `Plan:` 段时提示重试；执行中断后进度保留并可继续；越界命令被拦截并记录。
+  3. 回归：非 plan 模式下工具行为与基线一致；`/compact`、`/fork`、`/tree` 行为不变。
 
-- **谁在什么场景需要什么**：想让 Pi 先只读探索、把方案讲清楚、人工确认后再动手的开发者。
-- **触发方式**：`/plan` 切换；进入后模型可用 `ask_question` 向用户提问；回复以 `Plan:` 编号列表收尾。
-- **用户看到什么**：计划产出后弹出审批（批准 / 退回修改 / 暂不处理）；批准后恢复完整工具、按步执行，widget 显示 `[DONE:n]` 进度；计划落盘 `.pi/plans/YYYY-MM-DD-<主题>.md`。
-- **交付范围**：消化官方 plan 示例的只读白名单与步骤解析，新增三件事——`ask_question` 工具、执行前审批、计划落盘与进度同步；不做 bash 白名单重写。
-- **实现思路**：纯扩展（`.pi/extensions/autonomy/`）。`pi.registerTool()` 注册 `ask_question`；`tool_call` 拦截越界命令；`before_agent_start` 通过系统提示词 `sections` 注入只读约束；`agent_end` 提取计划并弹出审批。
-- **验收条件**
-  1. 正常：`/plan` 后让模型分析代码 → 审批界面确认 → 工具恢复并按步执行，widget 与 `.pi/plans/` 文件同步显示进度。
-  2. 边界：模型未输出 `Plan:` 段时提示重试；执行中 Escape 后进度保留、可继续；白名单拦截 `rm`/`git push` 等并记录。
-  3. 回归：不进入 plan 模式时工具行为与基线一致；`/compact`、`/fork`、`/tree` 不受影响。
+### C2 /goal 自动续跑
 
-### C2 `/goal` 自动续跑
+- 使用者与目标：需要长时间连续执行、不希望反复确认的用户。
+- 触发方式：`/goal <目标>` 启动，`/goal off` 停止；模型通过 `goal_complete` 工具报告完成。
+- 可观察结果：显示目标、当前轮次与上限、累计费用；达到完成条件或限制时停止并输出进展。
+- 交付范围：`agent_end` 续跑、轮次与费用限制、可选判卷；`-p` 模式通过 `--goal` 启动参数使用。
+- 实现方式：`sendUserMessage(..., { deliverAs: "followUp" })` 续跑；`agent_settled` 处理中断与错误；`modelRegistry.complete()` 执行判卷。
+- 验收条件：
+  1. 正常：`/goal <目标>` 后连续自动推进，轮次递增；模型调用 `goal_complete` 后停止并总结。
+  2. 边界：达到轮次或费用限制时停止并报告进展；Escape 与 `/goal off` 立即停止；判卷与模型自述冲突时询问用户。
+  3. 回归：未启用 goal 时 `agent_end` 后不发送消息；用户手动输入优先于自动续跑；未加载扩展时无 `/goal`。
 
-- **谁在什么场景需要什么**：长任务不想盯着敲"继续"的用户。
-- **触发方式**：`/goal <目标>` 启动、`/goal off` 停止；模型侧注册 `goal_complete` 工具显式报告完成。
-- **用户看到什么**：widget 常驻显示目标、第 N 轮/上限、累计花费；完成或触顶停止并汇报最近进展。
-- **交付范围**：`agent_end` 续跑 + 轮次/费用双上限 + 可选判卷；`-p` 非交互模式用 `--goal` 启动参数，同样受上限保护。
-- **实现思路**：`pi.on("agent_end")` 中 `pi.sendUserMessage(..., { deliverAs: "followUp" })` 续跑；`agent_settled` 处理中断/出错收尾；`ctx.modelRegistry.complete()` 做判卷。
-- **验收条件**
-  1. 正常：`/goal 修复所有 lint 错误` 后连续多轮自动推进，widget 轮次递增；模型调 `goal_complete` 后停止并总结。
-  2. 边界：达到轮次或费用上限自动停并汇报进度；Escape 或 `/goal off` 立即停止且不残留续跑消息；判卷与自报冲突时询问用户。
-  3. 回归：goal 未激活时 `agent_end` 后不自动发任何消息；手动排队消息优先；不加载扩展时无 `/goal`。
+### C3 /status
 
-### C3 `/status`
+- 使用者与目标：需要随时查看计划进度与目标状态的用户。
+- 触发方式：`/status`；`/status off|on` 控制常驻状态栏。
+- 可观察结果：显示计划完成度与 goal 状态；两者均未启用时显示空状态。
+- 交付范围：一条命令与一个供 plan、goal 共用的状态栏，仅读取二者状态。
+- 实现方式：`registerCommand` 与 `ctx.ui.setWidget()`。
+- 验收条件：
+  1. 正常：plan 执行且 goal 运行时，命令与状态栏显示正确。
+  2. 边界：均未启用时显示空状态；状态数据异常时不中断运行。
+  3. 回归：仅读取不写入；关闭状态栏不影响 plan 与 goal；未加载扩展时无 `/status`。
 
-- **谁在什么场景需要什么**：想随时看清"计划到哪步、goal 跑到第几轮"的用户。
-- **触发方式**：`/status`；`/status off|on` 开关常驻 widget。
-- **用户看到什么**：计划完成度 + goal 状态；两者都未激活时显示空态。
-- **交付范围**：一条命令 + 一个与 plan/goal 共用的 widget，只读自产状态。
-- **实现思路**：`pi.registerCommand()` + `ctx.ui.setWidget()`。
-- **验收条件**
-  1. 正常：plan 执行中 + goal 运行时，命令与 widget 均正确显示。
-  2. 边界：都未激活显示空态；状态文件损坏不崩溃。
-  3. 回归：只读不写；关闭 widget 不影响 plan/goal 运行；不加载扩展时无 `/status`。
+## 4 本人贡献
 
-## 三、本人贡献
-
-主笔模块 C 的现状分析、需求与验收条件，并据此完成实现（见实践 07、08 记录）：`ask_question` 工具、plan 审批与计划落盘、`/goal` 续跑与上限保护、`/status` 与共享 widget，共 14 个文件、27 个自动化测试。
+独立完成模块 C 的现状分析、需求定义与验收条件制定，并完成对应实现与验证，详见实践 07、08 记录。
